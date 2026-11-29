@@ -11,11 +11,10 @@
 # The paths come from the environment so the same steps work in both layouts.
 # MIXXX_SOURCE_DIR is the repository checkout and MIXXX_BUILD_DIR the build
 # directory. When the script sets up the container itself, CMake is reused from
-# PATH when it is already 4.2 or newer and installed otherwise. The buildenv
-# archive is downloaded by CMake into
-# BUILDENV_BASEPATH; keep that outside the checkout, because a buildenv inside
-# the source tree makes Qt pull its static FFmpeg media plugin into the link
-# line.
+# PATH when it is already 4.2 or newer and installed otherwise. An existing
+# buildenv outside the checkout is reused in place; a buildenv inside the
+# checkout is refused, because Qt's QML import scan would otherwise pull Qt's
+# static FFmpeg media plugin into the link line.
 #
 # The build steps are install/check tools, configure, build, ctest, cpack,
 # tools/check_appimage_floor_deps.py and a smoke test.
@@ -32,6 +31,19 @@ if [ "${MIXXX_APPIMAGE_IN_CONTAINER:-0}" = "1" ]; then
     MIXXX_CMAKE_DIR="${MIXXX_CMAKE_DIR:-/opt/cmake}"
     BUILDENV_BASEPATH="${BUILDENV_BASEPATH:-/tmp/buildenv}"
     export BUILDENV_BASEPATH
+
+    # A buildenv inside the checkout would be picked up by Qt's QML import
+    # scan, which links Qt's static FFmpeg media plugin and fails on missing
+    # libswscale symbols. The host wrapper hides it from the container's source
+    # tree; direct container runs stop here.
+    if [ -d "${MIXXX_SOURCE_DIR}/buildenv" ] &&
+            [ -n "$(ls -A "${MIXXX_SOURCE_DIR}/buildenv" 2>/dev/null)" ]; then
+        echo "ERROR: a buildenv inside the checkout makes Qt link its static" >&2
+        echo "FFmpeg media plugin through the QML import scan, which fails on" >&2
+        echo "missing libswscale symbols. Run the host wrapper, which hides the" >&2
+        echo "in-tree buildenv and reuses it from outside the checkout." >&2
+        exit 2
+    fi
 
     # Install the tools, CMake and the buildenv unless the caller already
     # provided them (the CI workflow only pre-installs git and python before
@@ -211,6 +223,7 @@ Options:
   --build-dir DIR      build/output dir (default <repo>/build-appimage)
   --cache-dir DIR      dnf/cmake/ccache/buildenv cache base
                        (default ${XDG_CACHE_HOME:-$HOME/.cache}/mixxx-appimage)
+  --buildenv-dir DIR   reuse a buildenv base directory (contains mixxx-deps-*)
   --proxy URL          HTTP(S)/SOCKS proxy for downloads inside the container
   --help
 EOF
@@ -229,6 +242,7 @@ MIXXX_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 MODE=build
 BUILD_DIR=${MIXXX_ROOT}/build-appimage
 CACHE_DIR=${XDG_CACHE_HOME:-${HOME}/.cache}/mixxx-appimage
+BUILDENV_DIR=
 PROXY_URL=
 IMAGE=rockylinux:8
 
@@ -237,6 +251,7 @@ while [ $# -gt 0 ]; do
         build|shell) MODE=$1 ;;
         --build-dir) need_value "$@"; BUILD_DIR=$2; shift ;;
         --cache-dir) need_value "$@"; CACHE_DIR=$2; shift ;;
+        --buildenv-dir) need_value "$@"; BUILDENV_DIR=$2; shift ;;
         --proxy) need_value "$@"; PROXY_URL=$2; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -262,6 +277,50 @@ mkdir -p \
 BUILD_DIR="$(cd "${BUILD_DIR}" && pwd -P)"
 CACHE_DIR="$(cd "${CACHE_DIR}" && pwd -P)"
 
+# Resolve the buildenv before starting the container. An existing buildenv is
+# reused in place, so it is not downloaded again. Keep it outside the
+# checkout: a Qt installation under the source tree is picked up by Qt's QML
+# import scan, which pulls the static FFmpeg media plugin into the link line
+# and fails on missing libswscale symbols.
+if [ -n "${BUILDENV_DIR}" ]; then
+    [ -d "${BUILDENV_DIR}" ] || { echo "ERROR: --buildenv-dir ${BUILDENV_DIR} is not a directory" >&2; exit 2; }
+    BUILDENV_DIR="$(cd "${BUILDENV_DIR}" && pwd -P)"
+    case "${BUILDENV_DIR}" in
+        "${MIXXX_ROOT}" | "${MIXXX_ROOT}"/*)
+            echo "ERROR: keep the buildenv outside the checkout, not in ${BUILDENV_DIR}" >&2
+            exit 2
+            ;;
+    esac
+fi
+BUILDENV_NAME=$(GITHUB_ENV=/dev/null BUILDENV_RELEASE=TRUE \
+    "${MIXXX_ROOT}/tools/appimage_release_buildenv.sh" name) ||
+    { echo "ERROR: cannot determine the buildenv name" >&2; exit 2; }
+[ -n "${BUILDENV_NAME}" ] || { echo "ERROR: the buildenv name is empty" >&2; exit 2; }
+
+if [ -d "${MIXXX_ROOT}/buildenv" ] && [ -n "$(ls -A "${MIXXX_ROOT}/buildenv" 2>/dev/null)" ]; then
+    cat >&2 <<EOF
+ERROR: ${MIXXX_ROOT}/buildenv is inside the checkout.
+A Qt installation under the source tree makes Qt link its static FFmpeg media
+plugin through the QML import scan, which fails on missing libswscale symbols.
+Move it out of the checkout and reuse it from there, for example:
+  mv "${MIXXX_ROOT}/buildenv" "${HOME}/mixxx-buildenv"
+  tools/appimage_build.sh --buildenv-dir "${HOME}/mixxx-buildenv"
+EOF
+    exit 2
+fi
+
+if [ -n "${BUILDENV_DIR}" ]; then
+    [ -d "${BUILDENV_DIR}/${BUILDENV_NAME}" ] ||
+        { echo "ERROR: ${BUILDENV_DIR} does not contain ${BUILDENV_NAME}" >&2; exit 2; }
+    BUILDENV_SRC=${BUILDENV_DIR}
+    buildenv_note="provided with --buildenv-dir"
+else
+    BUILDENV_SRC="${CACHE_DIR}/buildenv"
+    buildenv_note="cache, downloaded if missing"
+fi
+buildenv_mount_opt=""
+[ "${BUILDENV_SRC}" != "${CACHE_DIR}/buildenv" ] && buildenv_mount_opt=":ro"
+
 netproxy_flags=()
 if [ -n "${PROXY_URL}" ]; then
     netproxy_flags+=(-e ALL_PROXY="${PROXY_URL}" -e all_proxy="${PROXY_URL}")
@@ -280,11 +339,12 @@ probe_output=$(docker run --rm ${netproxy_flags[@]+"${netproxy_flags[@]}"} \
         -v "${MIXXX_ROOT}:/p/src:ro" \
         -v "${BUILD_DIR}:/p/build:ro" \
         -v "${CACHE_DIR}:/p/cache:ro" \
-        "${IMAGE}" bash -c 'test -f /p/src/CMakeLists.txt -a -d /p/build -a -d /p/cache' \
+        -v "${BUILDENV_SRC}:/p/buildenv:ro" \
+        "${IMAGE}" bash -c 'test -f /p/src/CMakeLists.txt -a -d /p/build -a -d /p/cache -a -d /p/buildenv' \
         2>&1) || probe_status=$?
 if [ "${probe_status}" -ne 0 ]; then
     [ -n "${probe_output}" ] && printf '%s\n' "${probe_output}" >&2
-    echo "ERROR: docker cannot mount ${MIXXX_ROOT}, ${BUILD_DIR} and ${CACHE_DIR} into ${IMAGE}." >&2
+    echo "ERROR: docker cannot mount ${MIXXX_ROOT}, ${BUILD_DIR}, ${CACHE_DIR} and ${BUILDENV_SRC} into ${IMAGE}." >&2
     exit 2
 fi
 
@@ -296,7 +356,7 @@ run_flags=(
     -v "${CACHE_DIR}/dnf:/var/cache/dnf"
     -v "${CACHE_DIR}/cmake:/opt/cmake"
     -v "${CACHE_DIR}/ccache:/cache/ccache"
-    -v "${CACHE_DIR}/buildenv:/cache/buildenv"
+    -v "${BUILDENV_SRC}:/cache/buildenv${buildenv_mount_opt}"
     -e MIXXX_SOURCE_DIR=/src
     -e MIXXX_BUILD_DIR=/build
     -e MIXXX_CMAKE_DIR=/opt/cmake
@@ -307,12 +367,16 @@ run_flags=(
     -e MIXXX_APPIMAGE_IN_CONTAINER=1
     -e "WRAPPER_MODE=${MODE}"
 )
+for v in BUILDENV_NAME BUILDENV_BRANCH BUILDENV_URL BUILDENV_SHA256 VCPKG_TARGET_TRIPLET; do
+    [ -n "${!v:-}" ] && run_flags+=(-e "${v}=${!v}")
+done
 run_flags+=(${netproxy_flags[@]+"${netproxy_flags[@]}"})
 
 echo "== Running ${IMAGE} (mode: ${MODE}) =="
 echo "   sources: ${MIXXX_ROOT} (writable, like CI's checkout)"
 echo "   build  : ${BUILD_DIR}"
 echo "   cache  : ${CACHE_DIR}"
+echo "   buildenv: ${BUILDENV_SRC} (${buildenv_note})"
 echo "   proxy  : ${PROXY_URL:-<none>}"
 
 if [ "${MODE}" = shell ]; then

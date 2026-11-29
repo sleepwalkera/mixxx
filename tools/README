@@ -30,6 +30,7 @@ cannot provide. `tools/appimage_build.sh` builds it in the same
 ```sh
 tools/appimage_build.sh              # build into build-appimage/
 tools/appimage_build.sh shell        # open a shell in the container after setup
+tools/appimage_build.sh --buildenv-dir ~/mixxx-buildenv
 tools/appimage_build.sh --proxy socks5h://127.0.0.1:1080
 ```
 
@@ -43,9 +44,15 @@ CMake downloads the buildenv archive of about 1.3GB during configure, the
 manual PDF is downloaded with `DOWNLOAD_MANUAL`, and appimagetool fetches the
 AppImage runtime when packaging. The first build therefore needs network
 access, about 10 to 20GB of free space for the build directory and the caches,
-and `--proxy` when the downloads need a proxy. Keep `BUILDENV_BASEPATH`
-outside the repository, because a buildenv inside the source tree makes Qt
-pull its static FFmpeg media plugin into the link line.
+and `--proxy` when the downloads need a proxy.
+
+An existing buildenv is reused instead of downloaded. Point `--buildenv-dir`
+at a directory outside the checkout that contains the extracted buildenv, or
+leave it out to use the cache above. A buildenv inside the checkout is
+refused, because Qt's QML import scan would pull the static FFmpeg media
+plugin into the link line; move it out and point `--buildenv-dir` at it. The
+expected buildenv name comes from `tools/appimage_buildenv.sh`; the usual
+`BUILDENV_*` environment overrides select another version.
 
 Build AppImages with this script instead of configuring a build on the host.
 A native build uses whatever tools the host provides, for example
