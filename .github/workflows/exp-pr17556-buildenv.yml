@@ -1,0 +1,86 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow
+
+# Experiment on top of PR #17556: use a buildenv that was fetched separately
+# instead of by the script, either from a directory outside the checkout or
+# from the documented ./buildenv folder.
+#
+# provided   a buildenv in /tmp/user-buildenv, selected with --buildenv-dir
+# guard      a buildenv inside the checkout, which the script must refuse
+name: PR 17556 local buildenv experiment
+
+on:
+  push:
+    branches:
+      - exp/pr17556-guard
+  workflow_dispatch:
+
+permissions:
+  contents: read # to fetch code (actions/checkout)
+
+jobs:
+  build:
+    name: "PR 17556 local buildenv (${{ matrix.variant }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [provided, guard]
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: "Prepare a buildenv"
+        run: |
+          name=$(GITHUB_ENV=/dev/null BUILDENV_RELEASE=TRUE tools/appimage_release_buildenv.sh name)
+          echo "buildenv: ${name}"
+          if [ "${{ matrix.variant }}" = "guard" ]; then
+            mkdir -p "${GITHUB_WORKSPACE}/buildenv/${name}"
+          else
+            mkdir -p /tmp/user-buildenv
+            curl -fsSL --retry 3 \
+              "https://downloads.mixxx.org/dependencies/2.6-rel/Linux/${name}.zip" \
+              -o /tmp/buildenv.zip
+            unzip -q /tmp/buildenv.zip -d /tmp/user-buildenv
+            ls /tmp/user-buildenv
+          fi
+      - name: "Build with the provided buildenv"
+        if: matrix.variant == 'provided'
+        run: |
+          tools/appimage_build.sh --buildenv-dir /tmp/user-buildenv 2>&1 | tee /tmp/build.log
+      - name: "Check the reuse and the link line"
+        if: matrix.variant == 'provided'
+        run: |
+          if grep -q "Downloading file .*mixxx-deps-" /tmp/build.log; then
+            echo "FAIL: the buildenv was downloaded instead of reused"
+            grep "Downloading file" /tmp/build.log
+            exit 1
+          fi
+          link="build-appimage/CMakeFiles/mixxx.dir/link.txt"
+          if [ ! -f "${link}" ]; then
+            echo "FAIL: missing ${link}"
+            exit 1
+          fi
+          if grep -q "Qt6FFmpegMediaPlugin" "${link}"; then
+            echo "FAIL: the Qt FFmpeg media plugin is linked"
+            exit 1
+          fi
+          echo "reused the buildenv and did not link the Qt FFmpeg plugin"
+      - name: "Refuse the in-tree buildenv"
+        if: matrix.variant == 'guard'
+        run: |
+          set +e
+          tools/appimage_build.sh > /tmp/guard.log 2>&1
+          rc=$?
+          set -e
+          cat /tmp/guard.log
+          if [ "${rc}" -ne 2 ] || ! grep -q "inside the checkout" /tmp/guard.log; then
+            echo "FAIL: expected the in-tree buildenv guard"
+            exit 1
+          fi
+      - name: "Upload AppImage"
+        if: matrix.variant == 'provided'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: exp-buildenv-provided
+          path: build-appimage/*.AppImage
