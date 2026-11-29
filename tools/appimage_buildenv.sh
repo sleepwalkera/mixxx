@@ -123,9 +123,9 @@ case "$1" in
         # 4.2).  Resolve this before installing any system packages, so a
         # machine that cannot provide CMake >= 4.2 fails fast without
         # touching anything.  Priority: system CMake >= 4.2, then a snap
-        # CMake, then apt-get satisfy, then fail with an install hint.  CI
-        # provides CMake via jwlawson/actions-setup-cmake@v2.2 in build.yml,
-        # so this only matters for local builds.
+        # CMake, then apt-get satisfy, then fail with an install hint.  The
+        # AppImage build script installs CMake before it sources this script,
+        # so the fallback only applies when the script is sourced directly.
         if cmake --version 2>/dev/null | awk -F'[ .]' 'NR==1 {ok=($3>4 || ($3==4 && $4>=2)); exit !ok} END {if (NR==0) exit 1}'; then
             echo "Using system CMake (>= 4.2)"
         elif /snap/bin/cmake --version 2>/dev/null | awk -F'[ .]' 'NR==1 {ok=($3>4 || ($3==4 && $4>=2)); exit !ok} END {if (NR==0) exit 1}'; then
