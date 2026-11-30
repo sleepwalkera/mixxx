@@ -160,3 +160,48 @@ install(
     "^libgmp\\.so.*"
   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
 )
+
+# Tests against the packaged AppImage.  cpack creates the artifact, so the
+# build script runs the normal tests before packaging and these afterwards;
+# without an AppImage they report a skip.  They are only registered for
+# AppImage builds, so no Python is required for the other platforms.
+find_package(Python3 COMPONENTS Interpreter)
+set(MIXXX_APPIMAGE_TESTS appimage_smoke)
+add_test(
+  NAME appimage_smoke
+  COMMAND
+    ${CMAKE_COMMAND}
+    "-DAPPIMAGE_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/appimage/smoke_test.cmake"
+)
+if(Python3_Interpreter_FOUND)
+  add_test(
+    NAME appimage_floor_deps
+    COMMAND
+      ${CMAKE_COMMAND}
+      "-DAPPIMAGE_BINARY_DIR=${CMAKE_BINARY_DIR}"
+      "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}"
+      "-DCHECK_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/check_appimage_floor_deps.py"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/appimage/floor_deps_test.cmake"
+  )
+  list(APPEND MIXXX_APPIMAGE_TESTS appimage_floor_deps)
+else()
+  message(WARNING "Python3 not found, skipping the AppImage floor-deps test")
+endif()
+set_tests_properties(
+  ${MIXXX_APPIMAGE_TESTS}
+  PROPERTIES
+    LABELS appimage
+    SKIP_REGULAR_EXPRESSION "No AppImage found"
+    TIMEOUT 120
+)
+# The smoke test passes when Mixxx starts and fails on loader errors.  A
+# non-zero exit from --version is fine, the output decides.
+set_tests_properties(
+  appimage_smoke
+  PROPERTIES
+    PASS_REGULAR_EXPRESSION
+      "Mixxx [0-9]|Using preferences|Selected Qt style|ConfigObject:"
+    FAIL_REGULAR_EXPRESSION
+      "Inconsistency detected by ld.so|error while loading shared libraries|cannot open shared object file"
+)

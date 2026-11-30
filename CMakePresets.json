@@ -1,0 +1,34 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "appimage",
+      "displayName": "AppImage",
+      "description": "AppImage build for the Rocky 8 container, including the GCC 12 array-bounds false-positive workaround (QTBUG-135623) and the linker flag for bundled libraries.",
+      "binaryDir": "${sourceDir}/build-appimage",
+      "cacheVariables": {
+        "BATTERY": "ON",
+        "BROADCAST": "ON",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS": "-Wno-array-bounds",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -DNDEBUG",
+        "CMAKE_EXE_LINKER_FLAGS": "-Wl,--allow-shlib-undefined",
+        "CMAKE_INSTALL_LIBDIR": "lib",
+        "CMAKE_INSTALL_PREFIX": "/usr",
+        "DEBUG_ASSERTIONS_FATAL": "OFF",
+        "DOWNLOAD_MANUAL": "ON",
+        "HID": "ON",
+        "INSTALL_USER_UDEV_RULES": "OFF",
+        "KEYFINDER": "ON",
+        "LILV": "ON",
+        "MIXXX_APPIMAGE": "ON",
+        "OPUS": "ON",
+        "QML": "ON",
+        "QT6": "ON",
+        "QTKEYCHAIN": "ON",
+        "VINYLCONTROL": "ON",
+        "WARNINGS_FATAL": "ON"
+      }
+    }
+  ]
+}

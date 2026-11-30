@@ -12,8 +12,8 @@
 # is reused in place; a buildenv inside the checkout is refused, because Qt's
 # QML import scan would pull its static FFmpeg media plugin into the link line.
 #
-# The steps are configure, build, ctest, cpack, the floor-dependency check and
-# a smoke test.
+# The steps are configure, build, ctest, cpack and the tests against the
+# packaged AppImage.
 
 set -euo pipefail
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
@@ -115,34 +115,14 @@ if [ "${MIXXX_APPIMAGE_IN_CONTAINER:-0}" = "1" ]; then
     echo "---- Configure ----"
     mkdir -p "${MIXXX_BUILD_DIR}"
     cd "${MIXXX_BUILD_DIR}"
-    # CMake cannot identify gcc-toolset-12 inside the container, so pin it.
-    # GCC 12 emits a false-positive -Warray-bounds in Qt code, so that one
-    # warning is not an error. --allow-shlib-undefined lets a bundled library
-    # refer to a symbol the host lacks; the AppImage ships it at runtime.
-    cmake -S "${MIXXX_SOURCE_DIR}" -B "${MIXXX_BUILD_DIR}" \
-        -DQT6=ON \
-        -DQML=ON \
-        -DMIXXX_APPIMAGE=ON \
-        -DINSTALL_USER_UDEV_RULES=OFF \
+    # The appimage preset holds the AppImage cache settings shared with CI and
+    # IDE users. CMake cannot identify gcc-toolset-12 inside the container, so
+    # pin the compiler here.
+    cmake --preset appimage \
+        -S "${MIXXX_SOURCE_DIR}" \
+        -B "${MIXXX_BUILD_DIR}" \
         -DCMAKE_C_COMPILER=/opt/rh/gcc-toolset-12/root/usr/bin/cc \
-        -DCMAKE_CXX_COMPILER=/opt/rh/gcc-toolset-12/root/usr/bin/c++ \
-        -DCMAKE_CXX_FLAGS=-Wno-error=array-bounds \
-        -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG" \
-        -DCMAKE_INSTALL_PREFIX=/usr \
-        -DCMAKE_INSTALL_LIBDIR=lib \
-        -DCMAKE_EXE_LINKER_FLAGS="-Wl,--allow-shlib-undefined" \
-        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-        -DWARNINGS_FATAL=ON \
-        -DDEBUG_ASSERTIONS_FATAL=OFF \
-        -DBATTERY=ON \
-        -DBROADCAST=ON \
-        -DDOWNLOAD_MANUAL=ON \
-        -DHID=ON \
-        -DKEYFINDER=ON \
-        -DLILV=ON \
-        -DOPUS=ON \
-        -DQTKEYCHAIN=ON \
-        -DVINYLCONTROL=ON
+        -DCMAKE_CXX_COMPILER=/opt/rh/gcc-toolset-12/root/usr/bin/c++
 
     echo "---- Build ----"
     ccache --zero-stats
@@ -154,48 +134,28 @@ if [ "${MIXXX_APPIMAGE_IN_CONTAINER:-0}" = "1" ]; then
     ccache --cleanup
 
     echo "---- Test ----"
-    GTEST_COLOR=1 CTEST_PARALLEL_LEVEL=3 CTEST_OUTPUT_ON_FAILURE=1 ctest --timeout 45
+    GTEST_COLOR=1 CTEST_PARALLEL_LEVEL=3 CTEST_OUTPUT_ON_FAILURE=1 ctest -LE appimage --timeout 45
 
     echo "---- Package (cpack -G AppImage) ----"
     cpack -G AppImage -V
 
-    echo "---- [AppImage] Check floor dependencies ----"
-    # The AppImage delegates the base system stack to the host, so the shipped
-    # binary must not reference symbols or symbol versions the glibc 2.28
-    # floor cannot provide.  The container has no findutils, so pick the
-    # AppImage with a glob.
+    echo "---- [AppImage] Test the packaged AppImage ----"
+    # The floor-dependency and smoke tests run against the packaged AppImage,
+    # so they are registered with the appimage label and run after cpack.  The
+    # container has no findutils, so pick the newest AppImage with a glob and
+    # pass it to the tests.
     APPIMAGE=
     for candidate in "${MIXXX_BUILD_DIR}"/*.AppImage; do
-        if [ -e "${candidate}" ]; then
+        [ -e "${candidate}" ] || continue
+        if [ -z "${APPIMAGE}" ] || [ "${candidate}" -nt "${APPIMAGE}" ]; then
             APPIMAGE=${candidate}
-            break
         fi
     done
     if [ -z "${APPIMAGE}" ]; then
         echo "ERROR: no AppImage found in ${MIXXX_BUILD_DIR}" >&2
         exit 1
     fi
-    python3 "${MIXXX_SOURCE_DIR}/tools/check_appimage_floor_deps.py" "${APPIMAGE}"
-
-    echo "---- [AppImage] Smoke test ----"
-    # Run the packaged AppImage once to catch loader-level failures.  The
-    # container has no display, so --version may exit non-zero after
-    # initializing Qt; reaching Mixxx startup is what matters.
-    set +e
-    APPIMAGE_EXTRACT_AND_RUN=1 timeout 60 "${APPIMAGE}" --version >/tmp/smoke.log 2>&1
-    rc=$?
-    set -e
-    if grep -qE "Inconsistency detected by ld.so|error while loading shared libraries|cannot open shared object file" /tmp/smoke.log; then
-        echo "FAIL: AppImage failed at loader level (rc=${rc})"
-        cat /tmp/smoke.log
-        exit 1
-    fi
-    if ! grep -qE "Mixxx [0-9]|Using preferences|Selected Qt style|ConfigObject:" /tmp/smoke.log; then
-        echo "FAIL: AppImage did not reach Mixxx startup (rc=${rc})"
-        cat /tmp/smoke.log
-        exit 1
-    fi
-    echo "SMOKE OK"
+    APPIMAGE_PATH="${APPIMAGE}" ctest -L appimage --output-on-failure
     echo "AppImage: ${APPIMAGE}"
     exit 0
 fi

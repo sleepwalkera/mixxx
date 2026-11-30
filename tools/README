@@ -25,7 +25,10 @@ sudo chown "$USER" "$(ls -1t /dev/hidraw* | head -n 1)"
 
 The AppImage has to be built on Rocky 8 (glibc 2.28), which a modern distro
 cannot provide. `tools/appimage_build.sh` builds it in the same
-`rockylinux:8` container as CI. Run from the repository root:
+`rockylinux:8` container as CI. The AppImage settings live in the `appimage`
+CMake preset, which IDEs can load; the script applies the same preset inside
+the container. The floor-dependency and smoke tests are CTest tests labelled
+`appimage` and run after packaging. Run from the repository root:
 
 ```sh
 tools/appimage_build.sh              # build into build-appimage/
